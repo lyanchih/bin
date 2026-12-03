@@ -1,0 +1,12 @@
+[Unit]
+Description=Taiwan market watcher (tw-index)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/tw-index
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

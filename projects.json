@@ -191,5 +191,45 @@
         "note": "Linux ARM64 完全靜態執行檔 (Static)"
       }
     ]
+  },
+  {
+    "id": "tw-index",
+    "name": "tw-index",
+    "title": "台灣指數觀察浮動視窗",
+    "language": "Rust",
+    "tags": ["Rust", "musl-static", "X11", "Always-on-Top", "TWSE", "TAIFEX"],
+    "summary": "置頂浮動小視窗，顯示加權指數、台指期（日盤 / 夜盤）與自選台股的最新價、相對開盤與相對前收漲跌幅。",
+    "description": [
+      "三欄：最新價、相對當日開盤 %、相對前一收盤 %（紅漲綠跌）",
+      "工作日 08:30–14:00 每 10 秒更新；location 設為 home 時，工作日 15:00–05:00 另外更新台指期夜盤",
+      "台指期日盤以前一工作日日盤收盤為基準，夜盤以夜盤開盤及當日日盤收盤為基準",
+      "設定視窗可新增 / 移除台股代號（上市、上櫃皆可）、切換 home / work 與 1X / 2X 大小",
+      "可拖曳移動、關閉時記住位置，首次啟動置於螢幕中央；附 systemd user service"
+    ],
+    "usage": [
+      "tw-index                  # 啟動浮動視窗",
+      "tw-index/systemd/install.sh  # 安裝為 systemd user service 並開機登入自動啟動"
+    ],
+    "sourceDir": "tw-index/",
+    "binaries": [
+      {
+        "name": "tw-index",
+        "arch": "x86_64 (amd64)",
+        "target": "x86_64-unknown-linux-musl",
+        "path": "bin/tw-index",
+        "downloadName": "tw-index",
+        "size": "2.5 MB",
+        "note": "Linux x86_64 完全靜態執行檔 (Static-PIE)"
+      },
+      {
+        "name": "tw-index-aarch64",
+        "arch": "ARM64 (aarch64)",
+        "target": "aarch64-unknown-linux-musl",
+        "path": "bin/tw-index-aarch64",
+        "downloadName": "tw-index-aarch64",
+        "size": "2.1 MB",
+        "note": "Linux ARM64 完全靜態執行檔 (Static)"
+      }
+    ]
   }
 ]

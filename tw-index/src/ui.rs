@@ -1,0 +1,259 @@
+use crate::config::{AppConfig, Location};
+use crate::fetcher::{Quote, Update};
+use crate::render::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Gear,
+    Close,
+    SettingsClose,
+    Loc(Location),
+    Scale(i32),
+    Remove(usize),
+    Input,
+    Add,
+}
+
+/// What the main window shows; merged from fetch rounds.
+#[derive(Default)]
+pub struct Board {
+    pub taiex: Quote,
+    pub txf: Quote,
+    pub txf_night: bool,
+    pub stocks: Vec<(String, Quote)>,
+    pub updated: Option<String>,
+    pub error: bool,
+    /// Inside a session we poll for
+    pub live: bool,
+}
+
+impl Board {
+    pub fn apply(&mut self, up: Update, at: String) {
+        if let Some(q) = up.taiex {
+            self.taiex = q;
+        }
+        if let Some(s) = up.stocks {
+            self.stocks = s;
+        }
+        if let Some(q) = up.txf {
+            self.txf = q;
+            self.txf_night = up.txf_night;
+        }
+        self.error = up.error.is_some();
+        self.updated = Some(at);
+    }
+
+    fn stock(&self, code: &str) -> Quote {
+        self.stocks
+            .iter()
+            .find(|(c, _)| c == code)
+            .map(|(_, q)| *q)
+            .unwrap_or_default()
+    }
+}
+
+// ---------------------------------------------------------------- main window
+
+const LABEL_X: i32 = 8;
+const COL_LAST: i32 = 104;
+const COL_OPEN: i32 = 154;
+const COL_PREV: i32 = 204;
+const MAIN_W: i32 = 212;
+const ROW_Y0: i32 = 31;
+const ROW_H: i32 = 12;
+
+pub fn main_size(cfg: &AppConfig) -> (i32, i32) {
+    let rows = 2 + cfg.codes.len() as i32;
+    (MAIN_W, ROW_Y0 + rows * ROW_H + 3)
+}
+
+pub fn main_targets() -> [(Target, Rect); 2] {
+    [
+        (Target::Gear, Rect::new(MAIN_W - 31, 2, 13, 13)),
+        (Target::Close, Rect::new(MAIN_W - 16, 2, 13, 13)),
+    ]
+}
+
+fn signed_color(v: Option<f64>) -> Color {
+    match v {
+        Some(x) if x > 0.0 => UP,
+        Some(x) if x < 0.0 => DOWN,
+        _ => TEXT,
+    }
+}
+
+fn fmt_pct(v: Option<f64>) -> String {
+    match v {
+        Some(x) if x.abs() < 0.005 => "0.00%".into(),
+        Some(x) => format!("{x:+.2}%"),
+        None => "-".into(),
+    }
+}
+
+fn draw_row(fb: &mut Framebuffer, y: i32, label: &str, tag: Option<(&str, Color)>, q: &Quote, decimals: usize) {
+    fb.draw_text(LABEL_X, y, label, TEXT_MUTED);
+    if let Some((t, c)) = tag {
+        fb.draw_text(LABEL_X + text_width(label) + 3, y, t, c);
+    }
+    let vs_open = q.pct_vs(q.open);
+    let vs_prev = q.pct_vs(q.prev);
+    let last = q
+        .last
+        .map(|v| format!("{v:.decimals$}"))
+        .unwrap_or_else(|| "-".into());
+    fb.draw_text_right(COL_LAST, y, &last, signed_color(vs_prev));
+    fb.draw_text_right(COL_OPEN, y, &fmt_pct(vs_open), signed_color(vs_open));
+    fb.draw_text_right(COL_PREV, y, &fmt_pct(vs_prev), signed_color(vs_prev));
+}
+
+pub fn draw_main(fb: &mut Framebuffer, cfg: &AppConfig, board: &Board, hovered: Option<Target>) {
+    let (w, h) = main_size(cfg);
+    fb.resize(w, h, cfg.scale);
+    fb.clear(BG);
+
+    // Title bar: name, live dot, last update time, buttons
+    fb.draw_text(LABEL_X, 5, "TW", ACCENT);
+    fb.fill_rect(LABEL_X + 15, 7, 3, 3, if board.live { DOWN } else { TEXT_DIM });
+    let (time, time_color) = match &board.updated {
+        Some(t) => (t.as_str(), if board.error { DANGER } else { TEXT_DIM }),
+        None => ("LOADING", TEXT_DIM),
+    };
+    fb.draw_text(LABEL_X + 22, 5, time, time_color);
+    if cfg.location == Location::Home {
+        fb.draw_text(LABEL_X + 22 + text_width(time) + 6, 5, "H", NIGHT);
+    }
+    for (t, r) in main_targets() {
+        let hot = hovered == Some(t);
+        if hot {
+            fb.fill_rect(r.x, r.y, r.w, r.h, HOVER_BG);
+        }
+        match t {
+            Target::Gear => fb.draw_icon_gear(r.x + 3, r.y + 3, if hot { TEXT } else { TEXT_MUTED }),
+            _ => fb.draw_icon_close(r.x + 3, r.y + 3, if hot { DANGER } else { TEXT_MUTED }),
+        }
+    }
+    fb.hline(4, w - 4, 17, DIVIDER);
+
+    // Column headers
+    fb.draw_text_right(COL_LAST, 21, "LAST", TEXT_DIM);
+    fb.draw_text_right(COL_OPEN, 21, "OPEN%", TEXT_DIM);
+    fb.draw_text_right(COL_PREV, 21, "PREV%", TEXT_DIM);
+
+    let mut y = ROW_Y0;
+    draw_row(fb, y, "TAIEX", None, &board.taiex, 2);
+    y += ROW_H;
+    let tag = board.txf_night.then_some(("N", NIGHT));
+    draw_row(fb, y, "TXF", tag, &board.txf, 0);
+    for code in &cfg.codes {
+        y += ROW_H;
+        draw_row(fb, y, code, None, &board.stock(code), 2);
+    }
+
+    fb.draw_frame(BORDER);
+}
+
+// ---------------------------------------------------------------- settings window
+
+const SET_W: i32 = 172;
+const LIST_Y0: i32 = 72;
+const LIST_H: i32 = 13;
+
+fn input_y(cfg: &AppConfig) -> i32 {
+    LIST_Y0 + cfg.codes.len() as i32 * LIST_H + 4
+}
+
+pub fn settings_size(cfg: &AppConfig) -> (i32, i32) {
+    (SET_W, input_y(cfg) + 34)
+}
+
+pub fn settings_targets(cfg: &AppConfig) -> Vec<(Target, Rect)> {
+    let mut t = vec![
+        (Target::SettingsClose, Rect::new(SET_W - 16, 2, 13, 13)),
+        (Target::Loc(Location::Home), Rect::new(60, 21, 50, 13)),
+        (Target::Loc(Location::Work), Rect::new(114, 21, 50, 13)),
+        (Target::Scale(1), Rect::new(60, 38, 50, 13)),
+        (Target::Scale(2), Rect::new(114, 38, 50, 13)),
+    ];
+    for i in 0..cfg.codes.len() {
+        let y = LIST_Y0 + i as i32 * LIST_H;
+        t.push((Target::Remove(i), Rect::new(SET_W - 24, y, 15, 12)));
+    }
+    let iy = input_y(cfg);
+    t.push((Target::Input, Rect::new(8, iy, 100, 14)));
+    t.push((Target::Add, Rect::new(114, iy, 50, 14)));
+    t
+}
+
+pub struct SettingsView<'a> {
+    pub input: &'a str,
+    pub message: Option<&'a str>,
+    pub focused: bool,
+    pub hovered: Option<Target>,
+}
+
+pub fn draw_settings(fb: &mut Framebuffer, cfg: &AppConfig, v: &SettingsView) {
+    let (w, h) = settings_size(cfg);
+    fb.resize(w, h, cfg.scale);
+    fb.clear(PANEL_BG);
+
+    fb.draw_text(8, 5, "SETTINGS", TEXT);
+    fb.hline(4, w - 4, 17, DIVIDER);
+    fb.draw_text(8, 24, "LOCATION", TEXT_MUTED);
+    fb.draw_text(8, 41, "SIZE", TEXT_MUTED);
+    fb.hline(4, w - 4, 56, DIVIDER);
+    fb.draw_text(8, 61, "STOCKS", TEXT_MUTED);
+
+    for (i, code) in cfg.codes.iter().enumerate() {
+        let y = LIST_Y0 + i as i32 * LIST_H;
+        if matches!(v.hovered, Some(Target::Remove(j)) if j == i) {
+            fb.fill_rect(4, y, w - 8, 12, HOVER_BG);
+        }
+        fb.draw_text(14, y + 3, code, TEXT);
+    }
+
+    for (t, r) in settings_targets(cfg) {
+        let hot = v.hovered == Some(t);
+        match t {
+            Target::SettingsClose => {
+                if hot {
+                    fb.fill_rect(r.x, r.y, r.w, r.h, HOVER_BG);
+                }
+                fb.draw_icon_close(r.x + 3, r.y + 3, if hot { DANGER } else { TEXT_MUTED });
+            }
+            Target::Loc(l) => {
+                let label = if l == Location::Home { "HOME" } else { "WORK" };
+                fb.draw_button(r, label, cfg.location == l, hot);
+            }
+            Target::Scale(s) => {
+                fb.draw_button(r, if s == 1 { "1X" } else { "2X" }, cfg.scale == s, hot);
+            }
+            Target::Remove(_) => {
+                fb.draw_icon_close(r.x + 4, r.y + 2, if hot { DANGER } else { TEXT_DIM });
+            }
+            Target::Input => {
+                fb.fill_rect(r.x, r.y, r.w, r.h, BG);
+                fb.draw_box(r.x, r.y, r.w, r.h, if v.focused { ACCENT } else { BORDER });
+                let ty = r.y + (r.h - CHAR_H) / 2;
+                if v.input.is_empty() && !v.focused {
+                    fb.draw_text(r.x + 4, ty, "CODE", TEXT_DIM);
+                } else {
+                    fb.draw_text(r.x + 4, ty, v.input, TEXT);
+                    if v.focused {
+                        let cx = r.x + 4 + v.input.len() as i32 * CHAR_W;
+                        fb.fill_rect(cx, ty, 1, CHAR_H, ACCENT);
+                    }
+                }
+            }
+            Target::Add => fb.draw_button(r, "ADD", false, hot),
+            Target::Gear | Target::Close => {}
+        }
+    }
+
+    let (msg, color) = match v.message {
+        Some(m) => (m, DANGER),
+        None => ("TYPE CODE + ENTER", TEXT_DIM),
+    };
+    fb.draw_text(8, input_y(cfg) + 21, msg, color);
+
+    fb.draw_frame(BORDER);
+}
