@@ -1,5 +1,6 @@
+use crate::cjk::Bitmap;
 use crate::config::{AppConfig, Location};
-use crate::fetcher::{Quote, Update};
+use crate::fetcher::{Quote, Stock, Update};
 use crate::render::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,7 +21,7 @@ pub struct Board {
     pub taiex: Quote,
     pub txf: Quote,
     pub txf_night: bool,
-    pub stocks: Vec<(String, Quote)>,
+    pub stocks: Vec<Stock>,
     pub updated: Option<String>,
     pub error: bool,
     /// Inside a session we poll for
@@ -46,9 +47,13 @@ impl Board {
     fn stock(&self, code: &str) -> Quote {
         self.stocks
             .iter()
-            .find(|(c, _)| c == code)
-            .map(|(_, q)| *q)
+            .find(|s| s.code == code)
+            .map(|s| s.quote)
             .unwrap_or_default()
+    }
+
+    pub fn name(&self, code: &str) -> Option<&str> {
+        self.stocks.iter().find(|s| s.code == code)?.name.as_deref()
     }
 }
 
@@ -72,6 +77,33 @@ pub fn main_targets() -> [(Target, Rect); 2] {
         (Target::Gear, Rect::new(MAIN_W - 31, 2, 13, 13)),
         (Target::Close, Rect::new(MAIN_W - 16, 2, 13, 13)),
     ]
+}
+
+/// Index into `cfg.codes` of the stock row under the pointer (logical coordinates).
+pub fn stock_row_at(cfg: &AppConfig, x: i32, y: i32) -> Option<usize> {
+    if !(0..COL_PREV).contains(&x) || y < ROW_Y0 - 2 {
+        return None;
+    }
+    let row = ((y - (ROW_Y0 - 2)) / ROW_H) as usize;
+    row.checked_sub(2).filter(|&i| i < cfg.codes.len())
+}
+
+/// Stock name tooltip under row `index` (above it for the last row), so the
+/// hovered row's own numbers stay visible.
+fn draw_name_tooltip(fb: &mut Framebuffer, index: usize, name: &Bitmap) {
+    let s = fb.scale;
+    let (w, h) = ((name.w as i32 + s - 1) / s, (name.h as i32 + s - 1) / s);
+    let row_y = ROW_Y0 + (index as i32 + 2) * ROW_H;
+    let (bx, bw, bh) = (LABEL_X - 3, w + 8, h + 6);
+    let below = row_y + CHAR_H + 2;
+    let by = if below + bh <= fb.height as i32 / s - 2 {
+        below
+    } else {
+        row_y - bh - 2
+    };
+    fb.fill_rect(bx, by, bw, bh, Color::rgb(24, 32, 47));
+    fb.draw_box(bx, by, bw, bh, TEXT_DIM);
+    fb.draw_alpha(bx + 4, by + 3, name, TEXT);
 }
 
 fn signed_color(v: Option<f64>) -> Color {
@@ -101,12 +133,21 @@ fn draw_row(fb: &mut Framebuffer, y: i32, label: &str, tag: Option<(&str, Color)
         .last
         .map(|v| format!("{v:.decimals$}"))
         .unwrap_or_else(|| "-".into());
-    fb.draw_text_right(COL_LAST, y, &last, signed_color(vs_prev));
-    fb.draw_text_right(COL_OPEN, y, &fmt_pct(vs_open), signed_color(vs_open));
-    fb.draw_text_right(COL_PREV, y, &fmt_pct(vs_prev), signed_color(vs_prev));
+    // The whole row is red/green by the change vs previous close
+    let color = signed_color(vs_prev);
+    fb.draw_text_right(COL_LAST, y, &last, color);
+    fb.draw_text_right(COL_OPEN, y, &fmt_pct(vs_open), color);
+    fb.draw_text_right(COL_PREV, y, &fmt_pct(vs_prev), color);
 }
 
-pub fn draw_main(fb: &mut Framebuffer, cfg: &AppConfig, board: &Board, hovered: Option<Target>) {
+/// `tooltip`: hovered stock row and its rendered name
+pub fn draw_main(
+    fb: &mut Framebuffer,
+    cfg: &AppConfig,
+    board: &Board,
+    hovered: Option<Target>,
+    tooltip: Option<(usize, &Bitmap)>,
+) {
     let (w, h) = main_size(cfg);
     fb.resize(w, h, cfg.scale);
     fb.clear(BG);
@@ -147,6 +188,9 @@ pub fn draw_main(fb: &mut Framebuffer, cfg: &AppConfig, board: &Board, hovered: 
     for code in &cfg.codes {
         y += ROW_H;
         draw_row(fb, y, code, None, &board.stock(code), 2);
+    }
+    if let Some((i, name)) = tooltip {
+        draw_name_tooltip(fb, i, name);
     }
 
     fb.draw_frame(BORDER);

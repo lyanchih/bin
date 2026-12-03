@@ -1,3 +1,4 @@
+mod cjk;
 mod config;
 mod fetcher;
 mod font;
@@ -250,6 +251,9 @@ struct App {
     pos: (i32, i32),
     size: (u32, u32),
     hovered: Option<Target>,
+    /// Stock row under the pointer, for the name tooltip
+    hovered_stock: Option<usize>,
+    names: cjk::TextCache,
     board: Board,
     settings: Settings,
     tx: Sender<Update>,
@@ -264,7 +268,12 @@ impl App {
     }
 
     fn redraw_main(&mut self) -> Res<()> {
-        ui::draw_main(&mut self.fb, &self.cfg, &self.board, self.hovered);
+        let px = (12 * self.cfg.scale) as u32;
+        let tooltip = self
+            .hovered_stock
+            .and_then(|i| Some((i, self.board.name(self.cfg.codes.get(i)?)?)))
+            .and_then(|(i, name)| Some((i, self.names.get(name, px)?)));
+        ui::draw_main(&mut self.fb, &self.cfg, &self.board, self.hovered, tooltip);
         let size = (self.fb.width as u32, self.fb.height as u32);
         if size != self.size {
             self.size = size;
@@ -470,6 +479,8 @@ fn main() -> Res<()> {
         pos,
         size: (dw, dh),
         hovered: None,
+        hovered_stock: None,
+        names: cjk::TextCache::default(),
         board: Board::default(),
         settings: Settings {
             win: set_win,
@@ -520,9 +531,12 @@ fn main() -> Res<()> {
                         }
                         app.conn.flush()?;
                     } else {
-                        let t = hit(ui::main_targets(), ev.event_x as i32 / scale, ev.event_y as i32 / scale);
-                        if t != app.hovered {
+                        let (x, y) = (ev.event_x as i32 / scale, ev.event_y as i32 / scale);
+                        let t = hit(ui::main_targets(), x, y);
+                        let row = ui::stock_row_at(&app.cfg, x, y);
+                        if t != app.hovered || row != app.hovered_stock {
                             app.hovered = t;
+                            app.hovered_stock = row;
                             app.redraw_main()?;
                         }
                     }
@@ -535,8 +549,10 @@ fn main() -> Res<()> {
                     }
                 }
                 Event::LeaveNotify(ev) => {
-                    if ev.event == app.win && app.hovered.is_some() && drag.is_none() {
+                    let hovering = app.hovered.is_some() || app.hovered_stock.is_some();
+                    if ev.event == app.win && hovering && drag.is_none() {
                         app.hovered = None;
+                        app.hovered_stock = None;
                         app.redraw_main()?;
                     } else if ev.event == app.settings.win && app.settings.hovered.is_some() {
                         app.settings.hovered = None;

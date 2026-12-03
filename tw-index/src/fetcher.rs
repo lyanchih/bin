@@ -34,11 +34,19 @@ pub enum FetchKind {
     FuturesOnly,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct Stock {
+    pub code: String,
+    /// Short company name from TWSE/TPEx (e.g. 瑞昱); None when the code is unknown
+    pub name: Option<String>,
+    pub quote: Quote,
+}
+
 /// Result of one fetch round; `None` fields mean "not fetched this round".
 #[derive(Debug, Clone, Default)]
 pub struct Update {
     pub taiex: Option<Quote>,
-    pub stocks: Option<Vec<(String, Quote)>>,
+    pub stocks: Option<Vec<Stock>>,
     pub txf: Option<Quote>,
     pub txf_night: bool,
     pub error: Option<String>,
@@ -66,7 +74,7 @@ fn twse_quote(item: &Json) -> Quote {
     }
 }
 
-fn fetch_twse(codes: &[String]) -> Result<(Quote, Vec<(String, Quote)>), String> {
+fn fetch_twse(codes: &[String]) -> Result<(Quote, Vec<Stock>), String> {
     // Codes may be listed on TWSE (tse_) or TPEx (otc_); ask for both and keep whichever exists.
     let mut channels = vec!["tse_t00.tw".to_string()];
     for c in codes {
@@ -86,28 +94,34 @@ fn fetch_twse(codes: &[String]) -> Result<(Quote, Vec<(String, Quote)>), String>
         .ok_or("TWSE: missing msgArray")?;
 
     let mut taiex = Quote::default();
-    let mut found: Vec<(String, Quote)> = Vec::new();
+    let mut found: Vec<Stock> = Vec::new();
     for item in items {
         let Some(c) = item.get("c").and_then(|v| v.as_str()) else {
             continue;
         };
-        let q = twse_quote(item);
+        let quote = twse_quote(item);
         if c == "t00" {
-            taiex = q;
+            taiex = quote;
         } else {
-            found.push((c.to_ascii_uppercase(), q));
+            found.push(Stock {
+                code: c.to_ascii_uppercase(),
+                name: item.get("n").and_then(|v| v.as_str()).map(|n| n.trim().to_string()),
+                quote,
+            });
         }
     }
 
     let stocks = codes
         .iter()
         .map(|code| {
-            let q = found
+            found
                 .iter()
-                .find(|(c, _)| c == code)
-                .map(|(_, q)| *q)
-                .unwrap_or_default();
-            (code.clone(), q)
+                .find(|s| &s.code == code)
+                .cloned()
+                .unwrap_or_else(|| Stock {
+                    code: code.clone(),
+                    ..Default::default()
+                })
         })
         .collect();
     Ok((taiex, stocks))

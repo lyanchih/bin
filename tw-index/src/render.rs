@@ -1,3 +1,4 @@
+use crate::cjk::Bitmap;
 use crate::font::get_glyph;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -102,6 +103,28 @@ impl Framebuffer {
 
     pub fn draw_text_right(&mut self, right: i32, y: i32, text: &str, color: Color) {
         self.draw_text(right - text_width(text), y, text, color);
+    }
+
+    /// Blend a device-pixel coverage mask at logical position (x, y).
+    pub fn draw_alpha(&mut self, x: i32, y: i32, bm: &Bitmap, color: Color) {
+        let (ox, oy) = (x * self.scale, y * self.scale);
+        for by in 0..bm.h {
+            let py = oy + by as i32;
+            if py < 0 || py as usize >= self.height {
+                continue;
+            }
+            for bx in 0..bm.w {
+                let px = ox + bx as i32;
+                let a = bm.alpha[by * bm.w + bx] as u32;
+                if a == 0 || px < 0 || px as usize >= self.width {
+                    continue;
+                }
+                let i = py as usize * self.width + px as usize;
+                let bg = self.pixels[i];
+                let mix = |fg: u8, shift: u32| ((fg as u32 * a + ((bg >> shift) & 0xff) * (255 - a)) / 255) << shift;
+                self.pixels[i] = mix(color.r, 16) | mix(color.g, 8) | mix(color.b, 0);
+            }
+        }
     }
 
     /// 1px frame with clipped corners

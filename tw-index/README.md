@@ -11,7 +11,8 @@ TXF N      42181  +0.45%  +0.43%
 ```
 
 - 列：`TAIEX` 加權指數、`TXF` 台指期近月（夜盤時標 `N`）、其後為自選股（預設 `0050`）
-- 欄：`LAST` 最新價、`OPEN%` 相對當日開盤、`PREV%` 相對前一收盤；紅漲綠跌
+- 欄：`LAST` 最新價、`OPEN%` 相對當日開盤、`PREV%` 相對前一收盤；整列顏色依相對前收：紅漲綠跌
+- 滑鼠移到自選股那一列會顯示公司中文簡稱（如 `瑞昱`、`台積電`）；字型取自系統（`fc-match` 的繁中字型，或 Noto Sans CJK / Droid Sans Fallback），找不到中文字型時不顯示
 - 標題列：綠點 = 目前在更新時段，灰點 = 休息中；時間為最後更新時間（紅色 = 抓取失敗）；`H` = location home
 
 ## 更新時段（台北時間）
@@ -62,6 +63,9 @@ tw-index 是桌面視窗程式，必須跑在登入後的圖形 session，請用
 
 會把 `bin/tw-index`（ARM64 為 `bin/tw-index-aarch64`）裝到 `~/.local/bin/tw-index`，
 `systemd/tw-index.service` 裝到 `~/.config/systemd/user/`，並 `enable --now`。之後每次登入桌面自動啟動，登出時停止。
+
+已經安裝過服務時再跑一次 `install.sh`，只會更新執行檔並自動 `systemctl --user restart`，不動 service 設定。
+
 按 `✕` 關閉為正常結束，不會被 systemd 重啟；要再開啟：
 
 ```bash
