@@ -24,6 +24,11 @@ impl Quote {
         let (last, base) = (self.last?, base?);
         (base != 0.0).then(|| (last - base) / base * 100.0)
     }
+
+    /// Points vs previous close
+    pub fn change(&self) -> Option<f64> {
+        Some(self.last? - self.prev?)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

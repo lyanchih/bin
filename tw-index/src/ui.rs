@@ -5,6 +5,7 @@ use crate::render::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
+    Minimize,
     Gear,
     Close,
     SettingsClose,
@@ -61,19 +62,33 @@ impl Board {
 
 const LABEL_X: i32 = 8;
 const COL_LAST: i32 = 104;
-const COL_OPEN: i32 = 154;
-const COL_PREV: i32 = 204;
-const MAIN_W: i32 = 212;
+/// "(+1234.56)" change vs previous close, right after LAST
+const COL_CHG: i32 = 167;
+const COL_OPEN: i32 = 217;
+const COL_PREV: i32 = 267;
+const MAIN_W: i32 = 275;
 const ROW_Y0: i32 = 31;
 const ROW_H: i32 = 12;
 
+/// Minimized window: "42043.09 (+792.15)" with room for a wider change
+const COMPACT_W: i32 = 130;
+const COMPACT_H: i32 = 19;
+
 pub fn main_size(cfg: &AppConfig) -> (i32, i32) {
+    if cfg.compact {
+        return (COMPACT_W, COMPACT_H);
+    }
     let rows = 2 + cfg.codes.len() as i32;
     (MAIN_W, ROW_Y0 + rows * ROW_H + 3)
 }
 
-pub fn main_targets() -> [(Target, Rect); 2] {
-    [
+/// Title bar buttons; none when minimized (a click restores instead)
+pub fn main_targets(cfg: &AppConfig) -> Vec<(Target, Rect)> {
+    if cfg.compact {
+        return Vec::new();
+    }
+    vec![
+        (Target::Minimize, Rect::new(MAIN_W - 46, 2, 13, 13)),
         (Target::Gear, Rect::new(MAIN_W - 31, 2, 13, 13)),
         (Target::Close, Rect::new(MAIN_W - 16, 2, 13, 13)),
     ]
@@ -81,7 +96,7 @@ pub fn main_targets() -> [(Target, Rect); 2] {
 
 /// Index into `cfg.codes` of the stock row under the pointer (logical coordinates).
 pub fn stock_row_at(cfg: &AppConfig, x: i32, y: i32) -> Option<usize> {
-    if !(0..COL_PREV).contains(&x) || y < ROW_Y0 - 2 {
+    if cfg.compact || !(0..COL_PREV).contains(&x) || y < ROW_Y0 - 2 {
         return None;
     }
     let row = ((y - (ROW_Y0 - 2)) / ROW_H) as usize;
@@ -122,6 +137,20 @@ fn fmt_pct(v: Option<f64>) -> String {
     }
 }
 
+fn fmt_change(v: Option<f64>, decimals: usize) -> String {
+    match v {
+        Some(x) if x.abs() < 0.5 / 10f64.powi(decimals as i32) => format!("({:.decimals$})", 0.0),
+        Some(x) => format!("({x:+.decimals$})"),
+        None => String::new(),
+    }
+}
+
+fn fmt_last(q: &Quote, decimals: usize) -> String {
+    q.last
+        .map(|v| format!("{v:.decimals$}"))
+        .unwrap_or_else(|| "-".into())
+}
+
 fn draw_row(fb: &mut Framebuffer, y: i32, label: &str, tag: Option<(&str, Color)>, q: &Quote, decimals: usize) {
     fb.draw_text(LABEL_X, y, label, TEXT_MUTED);
     if let Some((t, c)) = tag {
@@ -129,13 +158,11 @@ fn draw_row(fb: &mut Framebuffer, y: i32, label: &str, tag: Option<(&str, Color)
     }
     let vs_open = q.pct_vs(q.open);
     let vs_prev = q.pct_vs(q.prev);
-    let last = q
-        .last
-        .map(|v| format!("{v:.decimals$}"))
-        .unwrap_or_else(|| "-".into());
+    let last = fmt_last(q, decimals);
     // The whole row is red/green by the change vs previous close
     let color = signed_color(vs_prev);
     fb.draw_text_right(COL_LAST, y, &last, color);
+    fb.draw_text_right(COL_CHG, y, &fmt_change(q.change(), decimals), color);
     fb.draw_text_right(COL_OPEN, y, &fmt_pct(vs_open), color);
     fb.draw_text_right(COL_PREV, y, &fmt_pct(vs_prev), color);
 }
@@ -149,8 +176,17 @@ pub fn draw_main(
     tooltip: Option<(usize, &Bitmap)>,
 ) {
     let (w, h) = main_size(cfg);
-    fb.resize(w, h, cfg.scale);
+    fb.resize(w, h, cfg.zoom());
     fb.clear(BG);
+
+    if cfg.compact {
+        let q = &board.taiex;
+        let text = format!("{} {}", fmt_last(q, 2), fmt_change(q.change(), 2));
+        let color = signed_color(q.pct_vs(q.prev));
+        fb.draw_text((w - text_width(&text)) / 2, (h - CHAR_H) / 2, &text, color);
+        fb.draw_frame(BORDER);
+        return;
+    }
 
     // Title bar: name, live dot, last update time, buttons
     fb.draw_text(LABEL_X, 5, "TW", ACCENT);
@@ -163,12 +199,13 @@ pub fn draw_main(
     if cfg.location == Location::Home {
         fb.draw_text(LABEL_X + 22 + text_width(time) + 6, 5, "H", NIGHT);
     }
-    for (t, r) in main_targets() {
+    for (t, r) in main_targets(cfg) {
         let hot = hovered == Some(t);
         if hot {
             fb.fill_rect(r.x, r.y, r.w, r.h, HOVER_BG);
         }
         match t {
+            Target::Minimize => fb.draw_icon_minimize(r.x + 3, r.y + 3, if hot { TEXT } else { TEXT_MUTED }),
             Target::Gear => fb.draw_icon_gear(r.x + 3, r.y + 3, if hot { TEXT } else { TEXT_MUTED }),
             _ => fb.draw_icon_close(r.x + 3, r.y + 3, if hot { DANGER } else { TEXT_MUTED }),
         }
@@ -237,7 +274,7 @@ pub struct SettingsView<'a> {
 
 pub fn draw_settings(fb: &mut Framebuffer, cfg: &AppConfig, v: &SettingsView) {
     let (w, h) = settings_size(cfg);
-    fb.resize(w, h, cfg.scale);
+    fb.resize(w, h, cfg.zoom());
     fb.clear(PANEL_BG);
 
     fb.draw_text(8, 5, "SETTINGS", TEXT);
@@ -269,7 +306,7 @@ pub fn draw_settings(fb: &mut Framebuffer, cfg: &AppConfig, v: &SettingsView) {
                 fb.draw_button(r, label, cfg.location == l, hot);
             }
             Target::Scale(s) => {
-                fb.draw_button(r, if s == 1 { "1X" } else { "2X" }, cfg.scale == s, hot);
+                fb.draw_button(r, if s == 1 { "1X" } else { "1.5X" }, cfg.scale == s, hot);
             }
             Target::Remove(_) => {
                 fb.draw_icon_close(r.x + 4, r.y + 2, if hot { DANGER } else { TEXT_DIM });
@@ -289,7 +326,7 @@ pub fn draw_settings(fb: &mut Framebuffer, cfg: &AppConfig, v: &SettingsView) {
                 }
             }
             Target::Add => fb.draw_button(r, "ADD", false, hot),
-            Target::Gear | Target::Close => {}
+            Target::Minimize | Target::Gear | Target::Close => {}
         }
     }
 

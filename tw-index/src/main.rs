@@ -152,22 +152,24 @@ fn initial_position(conn: &RustConnection, screen: &Screen, saved: Option<(i32, 
     (m.x + (m.w - w) / 2, m.y + (m.h - h) / 2)
 }
 
-fn upload_frame(conn: &RustConnection, win: Window, gc: Gcontext, fb: &Framebuffer) -> Res<()> {
-    // Split into bands so a 2x window never exceeds the core request size limit.
-    let stride = fb.width * 4;
+fn upload_frame(conn: &RustConnection, win: Window, gc: Gcontext, fb: &mut Framebuffer) -> Res<()> {
+    let (width, height) = fb.device_size();
+    let pixels = fb.device_pixels();
+    // Split into bands so a large window never exceeds the core request size limit.
+    let stride = width * 4;
     let rows_per_band = (200_000 / stride.max(1)).max(1);
     let mut data = Vec::with_capacity(rows_per_band * stride);
-    for y0 in (0..fb.height).step_by(rows_per_band) {
-        let y1 = (y0 + rows_per_band).min(fb.height);
+    for y0 in (0..height).step_by(rows_per_band) {
+        let y1 = (y0 + rows_per_band).min(height);
         data.clear();
-        for &px in &fb.pixels[y0 * fb.width..y1 * fb.width] {
+        for &px in &pixels[y0 * width..y1 * width] {
             data.extend_from_slice(&px.to_ne_bytes());
         }
         conn.put_image(
             ImageFormat::Z_PIXMAP,
             win,
             gc,
-            fb.width as u16,
+            width as u16,
             (y1 - y0) as u16,
             0,
             y0 as i16,
@@ -268,19 +270,20 @@ impl App {
     }
 
     fn redraw_main(&mut self) -> Res<()> {
-        let px = (12 * self.cfg.scale) as u32;
+        let px = (12 * self.cfg.zoom().0) as u32;
         let tooltip = self
             .hovered_stock
             .and_then(|i| Some((i, self.board.name(self.cfg.codes.get(i)?)?)))
             .and_then(|(i, name)| Some((i, self.names.get(name, px)?)));
         ui::draw_main(&mut self.fb, &self.cfg, &self.board, self.hovered, tooltip);
-        let size = (self.fb.width as u32, self.fb.height as u32);
+        let (w, h) = self.fb.device_size();
+        let size = (w as u32, h as u32);
         if size != self.size {
             self.size = size;
             self.conn
                 .configure_window(self.win, &ConfigureWindowAux::new().width(size.0).height(size.1))?;
         }
-        upload_frame(&self.conn, self.win, self.gc, &self.fb)
+        upload_frame(&self.conn, self.win, self.gc, &mut self.fb)
     }
 
     fn redraw_settings(&mut self) -> Res<()> {
@@ -295,19 +298,20 @@ impl App {
             hovered: s.hovered,
         };
         ui::draw_settings(&mut s.fb, &self.cfg, &view);
-        let size = (s.fb.width as u32, s.fb.height as u32);
+        let (w, h) = s.fb.device_size();
+        let size = (w as u32, h as u32);
         if size != s.size {
             s.size = size;
             self.conn
                 .configure_window(s.win, &ConfigureWindowAux::new().width(size.0).height(size.1))?;
         }
-        upload_frame(&self.conn, s.win, s.gc, &s.fb)
+        upload_frame(&self.conn, s.win, s.gc, &mut s.fb)
     }
 
     /// Settings panel goes below the main window, or above it near the screen bottom.
     fn settings_position(&self) -> (i32, i32) {
         let (sw, sh) = ui::settings_size(&self.cfg);
-        let (sw, sh) = (sw * self.cfg.scale, sh * self.cfg.scale);
+        let (sw, sh) = (self.cfg.to_device(sw), self.cfg.to_device(sh));
         let screen_h = self.screen().height_in_pixels as i32;
         let screen_w = self.screen().width_in_pixels as i32;
         let x = self.pos.0.clamp(0, (screen_w - sw).max(0));
@@ -336,6 +340,16 @@ impl App {
             self.conn.flush()?;
         }
         Ok(())
+    }
+
+    fn toggle_compact(&mut self) -> Res<()> {
+        self.cfg.compact = !self.cfg.compact;
+        self.hovered = None;
+        self.hovered_stock = None;
+        if self.cfg.compact && self.settings.open {
+            self.toggle_settings()?;
+        }
+        self.config_changed()
     }
 
     fn add_code(&mut self) {
@@ -457,7 +471,7 @@ fn main() -> Res<()> {
 
     let screen = conn.setup().roots[screen_num].clone();
     let (w, h) = ui::main_size(&cfg);
-    let (dw, dh) = ((w * cfg.scale) as u32, (h * cfg.scale) as u32);
+    let (dw, dh) = (cfg.to_device(w) as u32, cfg.to_device(h) as u32);
     let pos = initial_position(&conn, &screen, cfg.pos, dw as i32, dh as i32);
     cfg.pos = Some(pos);
 
@@ -510,7 +524,7 @@ fn main() -> Res<()> {
         }
 
         while let Some(event) = app.conn.poll_for_event()? {
-            let scale = app.cfg.scale;
+            let lg = |v: i16| app.cfg.to_logical(v as i32);
             match event {
                 Event::Expose(ev) if ev.count == 0 => {
                     if ev.window == app.win {
@@ -531,8 +545,8 @@ fn main() -> Res<()> {
                         }
                         app.conn.flush()?;
                     } else {
-                        let (x, y) = (ev.event_x as i32 / scale, ev.event_y as i32 / scale);
-                        let t = hit(ui::main_targets(), x, y);
+                        let (x, y) = (lg(ev.event_x), lg(ev.event_y));
+                        let t = hit(ui::main_targets(&app.cfg), x, y);
                         let row = ui::stock_row_at(&app.cfg, x, y);
                         if t != app.hovered || row != app.hovered_stock {
                             app.hovered = t;
@@ -542,7 +556,7 @@ fn main() -> Res<()> {
                     }
                 }
                 Event::MotionNotify(ev) if ev.event == app.settings.win => {
-                    let t = hit(ui::settings_targets(&app.cfg), ev.event_x as i32 / scale, ev.event_y as i32 / scale);
+                    let t = hit(ui::settings_targets(&app.cfg), lg(ev.event_x), lg(ev.event_y));
                     if t != app.settings.hovered {
                         app.settings.hovered = t;
                         app.redraw_settings()?;
@@ -560,11 +574,12 @@ fn main() -> Res<()> {
                     }
                 }
                 Event::ButtonPress(ev) if ev.event == app.win => match ev.detail {
-                    1 => match hit(ui::main_targets(), ev.event_x as i32 / scale, ev.event_y as i32 / scale) {
+                    1 => match hit(ui::main_targets(&app.cfg), lg(ev.event_x), lg(ev.event_y)) {
                         Some(Target::Close) => {
                             println!("[tw-index] Close clicked");
                             break 'main;
                         }
+                        Some(Target::Minimize) => app.toggle_compact()?,
                         Some(Target::Gear) => app.toggle_settings()?,
                         _ => drag = Some(((ev.root_x as i32, ev.root_y as i32), app.pos)),
                     },
@@ -574,15 +589,20 @@ fn main() -> Res<()> {
                 Event::ButtonPress(ev) if ev.event == app.settings.win && ev.detail == 1 => {
                     app.conn
                         .set_input_focus(InputFocus::PARENT, app.settings.win, x11rb::CURRENT_TIME)?;
-                    let t = hit(ui::settings_targets(&app.cfg), ev.event_x as i32 / scale, ev.event_y as i32 / scale);
+                    let t = hit(ui::settings_targets(&app.cfg), lg(ev.event_x), lg(ev.event_y));
                     if let Some(t) = t {
                         app.on_settings_click(t)?;
                     }
                 }
                 Event::ButtonRelease(ev) if ev.event == app.win && ev.detail == 1 => {
-                    if drag.take().is_some() {
-                        app.cfg.pos = Some(app.pos);
-                        save_config(&app.cfg);
+                    if let Some((_, start)) = drag.take() {
+                        if app.cfg.compact && start == app.pos {
+                            // Click without moving restores the full window
+                            app.toggle_compact()?;
+                        } else {
+                            app.cfg.pos = Some(app.pos);
+                            save_config(&app.cfg);
+                        }
                     }
                 }
                 Event::KeyPress(ev) => {

@@ -24,9 +24,11 @@ pub struct AppConfig {
     /// None until the window has been placed once; then the window starts centered.
     pub pos: Option<(i32, i32)>,
     pub location: Location,
-    /// Integer pixel scale for the bitmap UI (1 or 2)
+    /// UI size: 1 = "1X" (4/3 device px per logical px), 2 = "1.5X" (2 device px)
     pub scale: i32,
     pub codes: Vec<String>,
+    /// Minimized: only TAIEX last price and change
+    pub compact: bool,
 }
 
 impl Default for AppConfig {
@@ -36,7 +38,29 @@ impl Default for AppConfig {
             location: Location::Work,
             scale: 1,
             codes: vec!["0050".to_string()],
+            compact: false,
         }
+    }
+}
+
+impl AppConfig {
+    /// (internal px per logical px, box-filter factor down to device px)
+    pub fn zoom(&self) -> (i32, i32) {
+        if self.scale == 2 {
+            (2, 1)
+        } else {
+            (4, 3)
+        }
+    }
+
+    pub fn to_device(&self, n: i32) -> i32 {
+        let (s, d) = self.zoom();
+        n * s / d
+    }
+
+    pub fn to_logical(&self, n: i32) -> i32 {
+        let (s, d) = self.zoom();
+        n * d / s
     }
 }
 
@@ -83,6 +107,7 @@ pub fn load_config() -> AppConfig {
     if let Some(s) = doc.get("scale").and_then(|v| v.as_i64()) {
         cfg.scale = s.clamp(1, 2) as i32;
     }
+    cfg.compact = matches!(doc.get("compact"), Some(crate::json::Json::Bool(true)));
     if let Some(arr) = doc.get("codes").and_then(|v| v.as_array()) {
         cfg.codes.clear();
         for item in arr {
@@ -110,9 +135,10 @@ pub fn save_config(cfg: &AppConfig) {
     };
     let codes: Vec<String> = cfg.codes.iter().map(|c| format!("\"{c}\"")).collect();
     let json_str = format!(
-        "{{\n{pos}  \"location\": \"{}\",\n  \"scale\": {},\n  \"codes\": [{}]\n}}\n",
+        "{{\n{pos}  \"location\": \"{}\",\n  \"scale\": {},\n  \"compact\": {},\n  \"codes\": [{}]\n}}\n",
         cfg.location.as_str(),
         cfg.scale,
+        cfg.compact,
         codes.join(", ")
     );
     let _ = fs::write(path, json_str);

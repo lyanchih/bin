@@ -36,12 +36,16 @@ pub const DANGER: Color = Color::rgb(244, 63, 94);
 pub const CHAR_W: i32 = 6;
 pub const CHAR_H: i32 = 7;
 
-/// Framebuffer addressed in logical pixels; each logical pixel is `scale`×`scale` device pixels.
+/// Framebuffer addressed in logical pixels; each logical pixel is drawn as
+/// `scale`×`scale` internal pixels, then box-filtered down by `down` for the
+/// device (fractional zoom such as 4/3 without uneven nearest-neighbor strokes).
 pub struct Framebuffer {
     pub pixels: Vec<u32>,
     pub width: usize,
     pub height: usize,
     pub scale: i32,
+    down: i32,
+    out: Vec<u32>,
 }
 
 impl Framebuffer {
@@ -51,16 +55,50 @@ impl Framebuffer {
             width: 0,
             height: 0,
             scale: 1,
+            down: 1,
+            out: Vec::new(),
         }
     }
 
-    /// Resize to a logical size; returns the device size.
-    pub fn resize(&mut self, w: i32, h: i32, scale: i32) -> (u32, u32) {
+    /// Resize to a logical size at `(scale, down)` zoom.
+    pub fn resize(&mut self, w: i32, h: i32, (scale, down): (i32, i32)) {
         self.scale = scale.max(1);
+        self.down = down.max(1);
         self.width = (w * self.scale) as usize;
         self.height = (h * self.scale) as usize;
         self.pixels.resize(self.width * self.height, 0);
-        (self.width as u32, self.height as u32)
+    }
+
+    pub fn device_size(&self) -> (usize, usize) {
+        let d = self.down as usize;
+        (self.width / d, self.height / d)
+    }
+
+    /// Device pixels: the internal buffer averaged over `down`×`down` blocks.
+    pub fn device_pixels(&mut self) -> &[u32] {
+        if self.down == 1 {
+            return &self.pixels;
+        }
+        let d = self.down as usize;
+        let (w, h) = self.device_size();
+        self.out.resize(w * h, 0);
+        for y in 0..h {
+            for x in 0..w {
+                let mut sum = [0u32; 3];
+                for sy in 0..d {
+                    let row = (y * d + sy) * self.width + x * d;
+                    for &px in &self.pixels[row..row + d] {
+                        sum[0] += (px >> 16) & 0xff;
+                        sum[1] += (px >> 8) & 0xff;
+                        sum[2] += px & 0xff;
+                    }
+                }
+                let n = (d * d) as u32;
+                let avg = |v: u32| (v + n / 2) / n;
+                self.out[y * w + x] = (avg(sum[0]) << 16) | (avg(sum[1]) << 8) | avg(sum[2]);
+            }
+        }
+        &self.out
     }
 
     pub fn clear(&mut self, color: Color) {
@@ -153,6 +191,11 @@ impl Framebuffer {
             self.set_pixel(x + i, y + i, color);
             self.set_pixel(x + 6 - i, y + i, color);
         }
+    }
+
+    /// 7×7 "_" glyph
+    pub fn draw_icon_minimize(&mut self, x: i32, y: i32, color: Color) {
+        self.fill_rect(x, y + 5, 7, 2, color);
     }
 
     /// 7×7 gear glyph
