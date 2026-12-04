@@ -70,8 +70,8 @@ const MAIN_W: i32 = 275;
 const ROW_Y0: i32 = 31;
 const ROW_H: i32 = 12;
 
-/// Minimized window: "42043.09 (+792.15)" with room for a wider change
-const COMPACT_W: i32 = 130;
+/// Minimized window: "42043.09 (+792.15) +1.92%" with room for a wider change
+const COMPACT_W: i32 = 172;
 const COMPACT_H: i32 = 19;
 
 pub fn main_size(cfg: &AppConfig) -> (i32, i32) {
@@ -181,8 +181,9 @@ pub fn draw_main(
 
     if cfg.compact {
         let q = &board.taiex;
-        let text = format!("{} {}", fmt_last(q, 2), fmt_change(q.change(), 2));
-        let color = signed_color(q.pct_vs(q.prev));
+        let vs_prev = q.pct_vs(q.prev);
+        let text = format!("{} {} {}", fmt_last(q, 2), fmt_change(q.change(), 2), fmt_pct(vs_prev));
+        let color = signed_color(vs_prev);
         fb.draw_text((w - text_width(&text)) / 2, (h - CHAR_H) / 2, &text, color);
         fb.draw_frame(BORDER);
         return;
